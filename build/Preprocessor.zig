@@ -1,7 +1,10 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const debug = std.debug;
 const mem = std.mem;
-const Io = std.Io;
+
+const is_zig_15 = builtin.zig_version.minor <= 15;
+const Io = if (is_zig_15) void else std.Io;
 
 // This tool is used to preprocess the sqlite3 headers to make them usable to build loadable extensions.
 //
@@ -26,12 +29,21 @@ const Io = std.Io;
 // this tool is intended to automate all these modifications.
 
 fn readOriginalData(allocator: mem.Allocator, io: Io, path: []const u8) ![]const u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    var buf: [1024]u8 = undefined;
-    var reader = file.reader(io, &buf);
+    if (comptime is_zig_15) {
+        var file = try std.fs.cwd().openFile(path, .{});
+        defer file.close();
+        var buf: [1024]u8 = undefined;
+        var reader = file.reader(&buf);
 
-    return reader.interface.allocRemaining(allocator, .limited(16 * 1024 * 1024));
+        return reader.interface.allocRemaining(allocator, .limited(16 * 1024 * 1024));
+    } else {
+        var file = try Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        var buf: [1024]u8 = undefined;
+        var reader = file.reader(io, &buf);
+
+        return reader.interface.allocRemaining(allocator, .limited(16 * 1024 * 1024));
+    }
 }
 
 const Processor = struct {
@@ -192,16 +204,26 @@ pub fn sqlite3(allocator: mem.Allocator, io: Io, input_path: []const u8, output_
 
     // Write the result
 
-    var output_file = try Io.Dir.cwd().createFile(io, output_path, .{});
-    defer output_file.close(io);
+    if (comptime is_zig_15) {
+        var output_file = try std.fs.cwd().createFile(output_path, .{ .mode = 0o0644 });
+        defer output_file.close();
 
-    var write_buff: [1028]u8 = undefined;
+        var buf: [1024]u8 = undefined;
+        var w = output_file.writer(&buf);
+        try w.interface.writeAll("/* sqlite3.h edited by the zig-sqlite build script */\n");
+        try processor.dump(&w);
+        try w.interface.flush();
+    } else {
+        var output_file = try Io.Dir.cwd().createFile(io, output_path, .{});
+        defer output_file.close(io);
 
-    var w = output_file.writer(io, &write_buff);
+        var write_buff: [1028]u8 = undefined;
+        var w = output_file.writer(io, &write_buff);
 
-    try w.interface.writeAll("/* sqlite3.h edited by the zig-sqlite build script */\n");
-    try processor.dump(&w);
-    try w.interface.flush();
+        try w.interface.writeAll("/* sqlite3.h edited by the zig-sqlite build script */\n");
+        try processor.dump(&w);
+        try w.interface.flush();
+    }
 }
 
 pub fn sqlite3ext(allocator: mem.Allocator, io: Io, input_path: []const u8, output_path: []const u8) !void {
@@ -233,25 +255,23 @@ pub fn sqlite3ext(allocator: mem.Allocator, io: Io, input_path: []const u8, outp
 
     // Write the result
 
-    var output_file = try Io.Dir.cwd().createFile(io, output_path, .{});
-    defer output_file.close(io);
+    if (comptime is_zig_15) {
+        var output_file = try std.fs.cwd().createFile(output_path, .{ .mode = 0o0644 });
+        defer output_file.close();
 
-    var write_buff: [1028]u8 = undefined;
-    var w = output_file.writer(io, &write_buff);
-    try w.interface.writeAll("/* sqlite3ext.h edited by the zig-sqlite build script */\n");
-    try processor.dump(&w);
-    try w.interface.flush();
-}
+        var buf: [1024]u8 = undefined;
+        var w = output_file.writer(&buf);
+        try w.interface.writeAll("/* sqlite3ext.h edited by the zig-sqlite build script */\n");
+        try processor.dump(&w);
+        try w.interface.flush();
+    } else {
+        var output_file = try Io.Dir.cwd().createFile(io, output_path, .{});
+        defer output_file.close(io);
 
-/// Usage: preprocess <sqlite3.h> <sqlite3ext.h> <out loadable-ext-sqlite3.h> <out loadable-ext-sqlite3ext.h>
-pub fn main(init: std.process.Init) !void {
-    const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 5) {
-        std.log.err("usage: {s} <sqlite3.h> <sqlite3ext.h> <out sqlite3.h> <out sqlite3ext.h>", .{args[0]});
-        std.process.exit(1);
+        var write_buff: [1028]u8 = undefined;
+        var w = output_file.writer(io, &write_buff);
+        try w.interface.writeAll("/* sqlite3ext.h edited by the zig-sqlite build script */\n");
+        try processor.dump(&w);
+        try w.interface.flush();
     }
-
-    try sqlite3(arena, init.io, args[1], args[3]);
-    try sqlite3ext(arena, init.io, args[2], args[4]);
 }

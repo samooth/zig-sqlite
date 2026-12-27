@@ -19,19 +19,25 @@ concurrency:
 
 jobs:
   lint:
+    strategy:
+      fail-fast: false
+      matrix:
+        zig: ["0.15.0", "0.16.0", "0.17.0", "master"]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
-      - run: zig fmt --check *.zig
+          version: ${{ matrix.zig }}
+          cache-key: ${{ matrix.zig }}
+      - run: zig fmt --check *.zig c/*.zig build/*.zig examples/*.zig
 
   test-in-memory:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
+        zig: ["0.15.0", "0.16.0", "0.17.0", "master"]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -44,7 +50,8 @@ jobs:
       - name: Setup zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: ${{ matrix.zig }}
+          cache-key: ${{ matrix.zig }}
 
       - name: Install qemu
         if: ${{ matrix.os == 'ubuntu-24.04' }}

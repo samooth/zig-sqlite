@@ -5,7 +5,7 @@ const mem = std.mem;
 const ResolvedTarget = std.Build.ResolvedTarget;
 const Query = std.Target.Query;
 const builtin = @import("builtin");
-const Translator = @import("translate_c").Translator;
+const compat = @import("compat.zig");
 
 fn getTarget(original_target: ResolvedTarget) ResolvedTarget {
     var tmp = original_target;
@@ -107,22 +107,19 @@ fn computeTestTargets(isNative: bool, ci: ?bool) ?[]const TestTarget {
     return null;
 }
 
-/// Translates `header` (which includes sqlite3.h) with the translate-c package,
-/// which replaces `@cImport` and the deprecated `std.Build.addTranslateC`.
-fn translateSQLite(b: *std.Build, dep: *std.Build.Dependency, header: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    const translate_c = b.dependency("translate_c", .{});
-    const t: Translator = .init(translate_c, .{
-        .c_source_file = b.path(header),
+/// Returns the checked-in Zig bindings module for `path`.
+///
+/// These bindings are generated once from the SQLite headers with
+/// `zig translate-c` and checked in so this package does not depend on a
+/// version-specific external translate-c package. That lets one tree build
+/// with Zig 0.15, 0.16, 0.17 and master.
+fn sqliteBindingsModule(b: *std.Build, path: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path(path),
         .target = target,
         .optimize = optimize,
-        // Struct fields default to zero, as with @cImport, so struct literals such as
-        // vtab.zig's sqlite3_module compile against every SQLite version.
-        .default_init = true,
+        .link_libc = true,
     });
-    t.addIncludePath(dep.path("."));
-    t.addIncludePath(b.path("c"));
-
-    return t.mod;
 }
 
 // This creates a SQLite static library from the SQLite dependency code.
@@ -175,22 +172,19 @@ pub fn build(b: *std.Build) !void {
     defer flags.deinit(b.allocator);
     try flags.append(b.allocator, "-std=c99");
 
-    const enable_info = @typeInfo(EnableOptions).@"struct";
-    inline for (enable_info.field_names, enable_info.field_attrs) |field_name, field_attrs| {
-        const opt = b.option(bool, field_name, "Enable " ++ field_name) orelse field_attrs.defaultValue(bool).?;
+    inline for (comptime compat.structFieldNames(EnableOptions), 0..) |field_name, field_index| {
+        const opt = b.option(bool, field_name, "Enable " ++ field_name) orelse comptime compat.structFieldDefaultValue(EnableOptions, field_index, bool).?;
 
         if (opt) {
-            var buf: [field_name.len]u8 = undefined;
-            const name = std.ascii.upperString(&buf, field_name);
+            const name = comptime compat.upper(field_name);
             const flag = try std.fmt.allocPrint(b.allocator, "-DSQLITE_ENABLE_{s}", .{name});
 
             try flags.append(b.allocator, flag);
         }
     }
 
-    inline for (@typeInfo(BoolFeatureOptions).@"enum".field_names) |field_name| {
-        comptime var buf: [field_name.len]u8 = undefined;
-        const name = comptime std.ascii.upperString(&buf, field_name);
+    inline for (comptime compat.enumFieldNames(BoolFeatureOptions)) |field_name| {
+        const name = comptime compat.upper(field_name);
         const opt = b.option(bool, field_name, "Set SQLITE_" ++ name);
 
         if (opt) |v| {
@@ -201,9 +195,8 @@ pub fn build(b: *std.Build) !void {
         }
     }
 
-    inline for (@typeInfo(DefineFeatureOptions).@"enum".field_names) |field_name| {
-        comptime var buf: [field_name.len]u8 = undefined;
-        const name = comptime std.ascii.upperString(&buf, field_name);
+    inline for (comptime compat.enumFieldNames(DefineFeatureOptions)) |field_name| {
+        const name = comptime compat.upper(field_name);
         const opt = b.option(bool, field_name, "Set SQLITE_" ++ name) orelse false;
 
         if (opt) {
@@ -213,10 +206,8 @@ pub fn build(b: *std.Build) !void {
         }
     }
 
-    const int_info = @typeInfo(IntFeatureOptions).@"struct";
-    inline for (int_info.field_names, int_info.field_types) |field_name, field_type| {
-        comptime var buf: [field_name.len]u8 = undefined;
-        const name = comptime std.ascii.upperString(&buf, field_name);
+    inline for (comptime compat.structFieldNames(IntFeatureOptions), comptime compat.structFieldTypes(IntFeatureOptions)) |field_name, field_type| {
+        const name = comptime compat.upper(field_name);
         const opt = b.option(field_type, field_name, "Set SQLITE_" ++ name);
 
         if (opt) |v| {
@@ -242,7 +233,7 @@ pub fn build(b: *std.Build) !void {
         });
         mod.addIncludePath(b.path("c"));
         mod.addIncludePath(sqlite_dep.path("."));
-        mod.addImport("sqlite3_c", translateSQLite(b, sqlite_dep, "c/sqlite3_c.h", target, optimize));
+        mod.addImport("sqlite3_c", sqliteBindingsModule(b, "c/sqlite3_c.zig", target, optimize));
         mod.linkLibrary(lib);
 
         break :blk .{ lib, mod };
@@ -257,7 +248,7 @@ pub fn build(b: *std.Build) !void {
             .link_libc = true,
         });
         mod.addIncludePath(b.path("c"));
-        mod.addImport("sqlite3_ext_c", translateSQLite(b, sqlite_dep, "c/loadable_ext_c.h", target, optimize));
+        mod.addImport("sqlite3_ext_c", sqliteBindingsModule(b, "c/loadable_ext_c.zig", target, optimize));
         mod.linkLibrary(lib);
 
         break :blk mod;
@@ -298,10 +289,13 @@ pub fn build(b: *std.Build) !void {
         const tests = b.addTest(.{
             .name = test_name,
             .root_module = mod,
+            // Zig 0.15's x86_64 self-hosted backend crashes while compiling
+            // this test suite, so use LLVM on 0.15.
+            .use_llvm = if (compat.is_zig_15) true else null,
         });
         tests.root_module.addIncludePath(b.path("c"));
         tests.root_module.addIncludePath(sqlite_dep.path("."));
-        tests.root_module.addImport("sqlite3_c", translateSQLite(b, sqlite_dep, "c/sqlite3_c.h", cross_target, optimize));
+        tests.root_module.addImport("sqlite3_c", sqliteBindingsModule(b, "c/sqlite3_c.zig", cross_target, optimize));
         tests.root_module.linkLibrary(test_sqlite_lib);
 
         const tests_options = b.addOptions();
@@ -330,10 +324,17 @@ pub fn build(b: *std.Build) !void {
 }
 
 fn addPreprocessStep(b: *std.Build, sqlite_dep: *std.Build.Dependency) void {
+    // Zig 0.15 cannot declare `main(init: std.process.Init)`, so use an
+    // entrypoint tailored to it while sharing the preprocessor implementation.
+    const preprocessor_root = if (compat.is_zig_15)
+        b.path("build/PreprocessorMain015.zig")
+    else
+        b.path("build/PreprocessorMain.zig");
+
     const exe = b.addExecutable(.{
         .name = "preprocess",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("build/Preprocessor.zig"),
+            .root_source_file = preprocessor_root,
             .target = b.graph.host,
         }),
     });
@@ -341,8 +342,15 @@ fn addPreprocessStep(b: *std.Build, sqlite_dep: *std.Build.Dependency) void {
     const run = b.addRunArtifact(exe);
     run.addFileArg(sqlite_dep.path("sqlite3.h"));
     run.addFileArg(sqlite_dep.path("sqlite3ext.h"));
-    const loadable_sqlite3_h = run.addOutputFileArg2("loadable-ext-sqlite3.h", .{});
-    const loadable_sqlite3ext_h = run.addOutputFileArg2("loadable-ext-sqlite3ext.h", .{});
+    const loadable_sqlite3_h, const loadable_sqlite3ext_h = if (compat.is_zig_16) blk: {
+        const a = run.addOutputFileArg("loadable-ext-sqlite3.h");
+        const c = run.addOutputFileArg("loadable-ext-sqlite3ext.h");
+        break :blk .{ a, c };
+    } else blk: {
+        const a = run.addOutputFileArg2("loadable-ext-sqlite3.h", .{});
+        const c = run.addOutputFileArg2("loadable-ext-sqlite3ext.h", .{});
+        break :blk .{ a, c };
+    };
 
     const w = b.addUpdateSourceFiles();
     w.addCopyFileToSource(loadable_sqlite3_h, "c/loadable-ext-sqlite3.h");

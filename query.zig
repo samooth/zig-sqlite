@@ -4,6 +4,7 @@ const testing = std.testing;
 
 const Blob = @import("sqlite.zig").Blob;
 const Text = @import("sqlite.zig").Text;
+const compat = @import("compat.zig");
 
 const BindMarker = struct {
     /// Name of the bind parameter in case it's named.
@@ -226,7 +227,7 @@ fn ParseType(comptime type_info: []const u8) type {
     if (mem.eql(u8, "isize", type_info)) return isize;
 
     if (type_info[0] == 'u' or type_info[0] == 'i') {
-        return @Int(
+        return compat.intType(
             if (type_info[0] == 'i') .signed else .unsigned,
             std.fmt.parseInt(u16, type_info[1..], 10) catch
                 @compileError("invalid type info " ++ type_info),

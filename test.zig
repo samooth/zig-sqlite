@@ -4,6 +4,7 @@ const mem = std.mem;
 const testing = std.testing;
 
 const Db = @import("sqlite.zig").Db;
+const compat = @import("compat.zig");
 
 pub fn getTestDb() !Db {
     var buf: [1024]u8 = undefined;
@@ -31,7 +32,7 @@ fn tmpDbPath(allocator: mem.Allocator) ![:0]const u8 {
     });
     defer allocator.free(path);
 
-    return allocator.dupeSentinel(u8, path, 0);
+    return compat.dupeZ(allocator, u8, path);
 }
 
 fn dbMode(allocator: mem.Allocator) Db.Mode {
@@ -39,12 +40,25 @@ fn dbMode(allocator: mem.Allocator) Db.Mode {
         break :blk .{ .Memory = {} };
     } else blk: {
         if (build_options.dbfile) |dbfile| {
-            return .{ .File = allocator.dupeSentinel(u8, dbfile, 0) catch unreachable };
+            return .{ .File = compat.dupeZ(allocator, u8, dbfile) catch unreachable };
         }
 
         const path = tmpDbPath(allocator) catch unreachable;
 
-        std.Io.Dir.cwd().deleteFile(testing.io, path) catch {};
+        if (comptime compat.is_zig_15) {
+            std.fs.cwd().deleteFile(path) catch {};
+        } else {
+            std.Io.Dir.cwd().deleteFile(testing.io, path) catch {};
+        }
         break :blk .{ .File = path };
     };
+}
+
+pub fn testSeed() u64 {
+    if (comptime compat.is_zig_15) {
+        return @intCast(std.time.milliTimestamp());
+    } else {
+        const clock = std.Io.Clock.boot;
+        return @intCast(clock.now(testing.io).toMilliseconds());
+    }
 }

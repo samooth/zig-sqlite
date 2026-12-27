@@ -20,9 +20,11 @@ const getLastDetailedErrorFromDb = errors.getLastDetailedErrorFromDb;
 const getDetailedErrorFromResultCode = errors.getDetailedErrorFromResultCode;
 
 const getTestDb = @import("test.zig").getTestDb;
+const testSeed = @import("test.zig").testSeed;
 pub const vtab = @import("vtab.zig");
 
 const helpers = @import("helpers.zig");
+const compat = @import("compat.zig");
 
 test {
     _ = @import("vtab.zig");
@@ -47,7 +49,7 @@ fn isZigString(comptime T: type) bool {
 
         const ptr = &info.pointer;
         // Check for CV qualifiers that would prevent coercion to []const u8
-        if (ptr.attrs.@"volatile" or ptr.attrs.@"allowzero") break :blk false;
+        if (compat.ptrIsVolatile(ptr.*) or compat.ptrIsAllowzero(ptr.*)) break :blk false;
 
         // If it's already a slice, simple check.
         if (ptr.size == .slice) {
@@ -656,25 +658,25 @@ pub const Db = struct {
             else => @compileError("cannot use func, expecting a function"),
         };
         if (step_fn_info.is_generic) @compileError("step function can't be generic");
-        if (step_fn_info.attrs.varargs) @compileError("step function can't be variadic");
+        if (comptime compat.fnIsVarArgs(step_fn_info)) @compileError("step function can't be variadic");
 
         const finalize_fn_info = switch (@typeInfo(@TypeOf(finalize_func))) {
             .@"fn" => |fn_info| fn_info,
             else => @compileError("cannot use func, expecting a function"),
         };
-        if (finalize_fn_info.param_types.len != 1) @compileError("finalize function must take exactly one argument");
+        if (comptime compat.fnParamCount(finalize_fn_info) != 1) @compileError("finalize function must take exactly one argument");
         if (finalize_fn_info.is_generic) @compileError("finalize function can't be generic");
-        if (finalize_fn_info.attrs.varargs) @compileError("finalize function can't be variadic");
+        if (comptime compat.fnIsVarArgs(finalize_fn_info)) @compileError("finalize function can't be variadic");
 
-        if (step_fn_info.param_types[0].? != finalize_fn_info.param_types[0].?) {
+        if (comptime compat.fnParamType(step_fn_info, 0).? != compat.fnParamType(finalize_fn_info, 0).?) {
             @compileError("both step and finalize functions must have the same first argument and it must be a FunctionContext");
         }
-        if (step_fn_info.param_types[0].? != FunctionContext) {
+        if (comptime compat.fnParamType(step_fn_info, 0).? != FunctionContext) {
             @compileError("both step and finalize functions must have a first argument of type FunctionContext");
         }
 
         // subtract the context argument
-        const real_args_len = step_fn_info.param_types.len - 1;
+        const real_args_len = comptime compat.fnParamCount(step_fn_info) - 1;
 
         //
 
@@ -683,13 +685,13 @@ pub const Db = struct {
         const result = c.sqlite3_create_function_v2(
             self.db,
             name,
-            real_args_len,
+            @intCast(real_args_len),
             flags,
             user_ctx,
             null, // xFunc
             struct {
                 fn xStep(ctx: ?*c.sqlite3_context, argc: c_int, argv: [*c]?*c.sqlite3_value) callconv(.c) void {
-                    debug.assert(argc == real_args_len);
+                    debug.assert(argc == @as(c_int, @intCast(real_args_len)));
 
                     const sqlite_args = argv[0..real_args_len];
 
@@ -701,7 +703,7 @@ pub const Db = struct {
                     comptime var i: usize = 0;
                     inline while (i < real_args_len) : (i += 1) {
                         // Remember the first argument is always the function context
-                        const ArgType = step_fn_info.param_types[i + 1].?;
+                        const ArgType = compat.fnParamType(step_fn_info, i + 1).?;
                         const arg_ptr = &args[i + 1];
 
                         helpers.setTypeFromValue(ArgType, arg_ptr, sqlite_args[i].?);
@@ -748,7 +750,7 @@ pub const Db = struct {
             else => @compileError("expecting a function"),
         };
         if (fn_info.is_generic) @compileError("function can't be generic");
-        if (fn_info.attrs.varargs) @compileError("function can't be variadic");
+        if (comptime compat.fnIsVarArgs(fn_info)) @compileError("function can't be variadic");
 
         const ArgTuple = std.meta.ArgsTuple(Type);
 
@@ -759,17 +761,17 @@ pub const Db = struct {
         const result = c.sqlite3_create_function_v2(
             self.db,
             func_name,
-            fn_info.param_types.len,
+            @intCast(compat.fnParamCount(fn_info)),
             flags,
             null,
             struct {
                 fn xFunc(ctx: ?*c.sqlite3_context, argc: c_int, argv: [*c]?*c.sqlite3_value) callconv(.c) void {
-                    debug.assert(argc == fn_info.param_types.len);
+                    debug.assert(argc == @as(c_int, @intCast(compat.fnParamCount(fn_info))));
 
-                    const sqlite_args = argv[0..fn_info.param_types.len];
+                    const sqlite_args = argv[0..compat.fnParamCount(fn_info)];
 
                     var fn_args: ArgTuple = undefined;
-                    inline for (fn_info.param_types, 0..) |ArgType_, i| {
+                    inline for (comptime compat.fnParamTypes(fn_info), 0..) |ArgType_, i| {
                         const ArgType = ArgType_.?;
                         helpers.setTypeFromValue(ArgType, &fn_args[i], sqlite_args[i].?);
                     }
@@ -1070,7 +1072,7 @@ pub fn Iterator(comptime Type: type) type {
                     debug.assert(columns == 1);
                     return try self.readArray(Type, 0);
                 },
-                .@"enum" => |TI| {
+                .@"enum" => {
                     debug.assert(columns == 1);
 
                     if (comptime isZigString(Type.BaseType)) {
@@ -1079,13 +1081,13 @@ pub fn Iterator(comptime Type: type) type {
 
                     if (@typeInfo(Type.BaseType) == .int) {
                         const inner_value = try self.readField(Type.BaseType, options, 0);
-                        return @fromBackingInt(@intCast(@as(TI.tag_type, @intCast(inner_value))));
+                        return compat.enumFromBacking(Type, inner_value);
                     }
 
                     @compileError("enum column " ++ @typeName(Type) ++ " must have a BaseType of either string or int");
                 },
                 .@"struct" => {
-                    std.debug.assert(columns == TypeInfo.@"struct".field_names.len);
+                    std.debug.assert(columns == compat.structFieldNames(Type).len);
                     return try self.readStruct(options);
                 },
                 else => @compileError("cannot read into type " ++ @typeName(Type) ++ " ; if dynamic memory allocation is required use nextAlloc or oneAlloc"),
@@ -1150,7 +1152,7 @@ pub fn Iterator(comptime Type: type) type {
                         .allocator = allocator,
                     }, 0);
                 },
-                .@"enum" => |TI| {
+                .@"enum" => {
                     debug.assert(columns == 1);
 
                     const inner_value = try self.readField(Type.BaseType, .{ .allocator = allocator }, 0);
@@ -1163,12 +1165,12 @@ pub fn Iterator(comptime Type: type) type {
                         return std.meta.stringToEnum(Type, inner_value) orelse unreachable;
                     }
                     if (@typeInfo(Type.BaseType) == .int) {
-                        return @fromBackingInt(@intCast(@as(TI.tag_type, @intCast(inner_value))));
+                        return compat.enumFromBacking(Type, inner_value);
                     }
                     @compileError("enum column " ++ @typeName(Type) ++ " must have a BaseType of either string or int");
                 },
                 .@"struct" => {
-                    std.debug.assert(columns == TypeInfo.@"struct".field_names.len);
+                    std.debug.assert(columns == compat.structFieldNames(Type).len);
                     return try self.readStruct(.{
                         .allocator = allocator,
                     });
@@ -1398,8 +1400,7 @@ pub fn Iterator(comptime Type: type) type {
 
             var value: Type = undefined;
 
-            const struct_info = @typeInfo(Type).@"struct";
-            inline for (struct_info.field_names, struct_info.field_types, 0..) |field_name, field_type, _i| {
+            inline for (comptime compat.structFieldNames(Type), comptime compat.structFieldTypes(Type), 0..) |field_name, field_type, _i| {
                 const i = @as(usize, _i);
 
                 const ret = try self.readField(field_type, options, i);
@@ -1438,7 +1439,7 @@ pub fn Iterator(comptime Type: type) type {
                     .array => try self.readArray(FieldType, i),
                     .pointer => try self.readPointer(FieldType, options, i),
                     .optional => try self.readOptional(FieldType, options, i),
-                    .@"enum" => |TI| {
+                    .@"enum" => {
                         const inner_value = try self.readField(FieldType.BaseType, options, i);
 
                         if (comptime isZigString(FieldType.BaseType)) {
@@ -1448,13 +1449,13 @@ pub fn Iterator(comptime Type: type) type {
                             return std.meta.stringToEnum(FieldType, inner_value) orelse FieldType.default;
                         }
                         if (@typeInfo(FieldType.BaseType) == .int) {
-                            return @fromBackingInt(@intCast(@as(TI.tag_type, @intCast(inner_value))));
+                            return compat.enumFromBacking(FieldType, inner_value);
                         }
                         @compileError("enum column " ++ @typeName(FieldType) ++ " must have a BaseType of either string or int");
                     },
                     inline .@"struct", .@"union" => |TI| {
-                        if (TI.layout == .@"packed" and !@hasField(FieldType, "readField")) {
-                            const Backing = @Int(.unsigned, @bitSizeOf(FieldType));
+                        if (compat.containerIsPacked(TI) and !@hasField(FieldType, "readField")) {
+                            const Backing = compat.intType(.unsigned, @bitSizeOf(FieldType));
                             return @bitCast(self.readInt(Backing, i));
                         }
 
@@ -1665,13 +1666,13 @@ pub const DynamicStatement = struct {
                     if (comptime isZigString(FieldType.BaseType)) {
                         try self.bindField(FieldType.BaseType, options, field_name, i, @tagName(field));
                     } else if (@typeInfo(FieldType.BaseType) == .int) {
-                        try self.bindField(FieldType.BaseType, options, field_name, i, @backingInt(field));
+                        try self.bindField(FieldType.BaseType, options, field_name, i, compat.enumToBacking(field));
                     } else {
                         @compileError("enum column " ++ @typeName(FieldType) ++ " must have a BaseType of either string or int to bind");
                     }
                 },
                 .@"struct" => |info| {
-                    if (info.layout == .@"packed") {
+                    if (compat.containerIsPacked(info)) {
                         try self.bindField(info.backing_integer.?, options, field_name, i, @as(info.backing_integer.?, @bitCast(field)));
                         return;
                     }
@@ -1684,13 +1685,13 @@ pub const DynamicStatement = struct {
                     try self.bindField(FieldType.BaseType, options, field_name, i, field_value);
                 },
                 .@"union" => |info| {
-                    if (info.layout == .@"packed") {
-                        const Backing = @Int(.unsigned, @bitSizeOf(FieldType));
+                    if (compat.containerIsPacked(info)) {
+                        const Backing = compat.intType(.unsigned, @bitSizeOf(FieldType));
                         try self.bindField(Backing, options, field_name, i, @as(Backing, @bitCast(field)));
                         return;
                     }
                     if (info.tag_type) |UnionTagType| {
-                        inline for (info.field_names, info.field_types) |u_field_name, u_field_type| {
+                        inline for (comptime compat.unionFieldNames(FieldType), comptime compat.unionFieldTypes(FieldType)) |u_field_name, u_field_type| {
                             // This wasn't entirely obvious when I saw code like this elsewhere, it works because of type coercion.
                             // See https://ziglang.org/documentation/master/#Type-Coercion-unions-and-enums
                             const field_tag: std.meta.Tag(FieldType) = field;
@@ -1746,8 +1747,8 @@ pub const DynamicStatement = struct {
         const Type = @TypeOf(values);
 
         switch (@typeInfo(Type)) {
-            .@"struct" => |StructTypeInfo| {
-                inline for (StructTypeInfo.field_names, StructTypeInfo.field_types, 0..) |field_name, field_type, struct_field_i| {
+            .@"struct" => {
+                inline for (comptime compat.structFieldNames(Type), comptime compat.structFieldTypes(Type), 0..) |field_name, field_type, struct_field_i| {
                     const field_value = @field(values, field_name);
 
                     const i = sqlite3BindParameterIndex(self.stmt, field_name);
@@ -2042,11 +2043,9 @@ pub fn Statement(comptime opts: StatementOptions, comptime query: anytype) type 
                 @compileError("options passed to Statement.bind must be a struct (DynamicStatement supports runtime slices)");
             }
 
-            const StructTypeInfo = @typeInfo(StructType).@"struct";
-
             comptime marker_len_check: {
-                if (query.bind_markers.len != StructTypeInfo.field_names.len) {
-                    if (query.bind_markers.len > StructTypeInfo.field_names.len) {
+                if (query.bind_markers.len != compat.structFieldNames(StructType).len) {
+                    if (query.bind_markers.len > compat.structFieldNames(StructType).len) {
                         var found_markers = 0;
                         for (query.bind_markers) |bind_marker| {
                             if (bind_marker.name) |name| {
@@ -2061,12 +2060,12 @@ pub fn Statement(comptime opts: StatementOptions, comptime query: anytype) type 
                     }
                     @compileError(std.fmt.comptimePrint("expected {d} bind parameters but got {d}", .{
                         query.bind_markers.len,
-                        StructTypeInfo.field_names.len,
+                        compat.structFieldNames(StructType).len,
                     }));
                 }
             }
 
-            inline for (StructTypeInfo.field_types, 0..) |field_type, _i| {
+            inline for (comptime compat.structFieldTypes(StructType), 0..) |field_type, _i| {
                 const bind_marker = query.bind_markers[_i];
                 if (bind_marker.typed) |typ| {
                     const FieldTypeInfo = @typeInfo(field_type);
@@ -3747,9 +3746,7 @@ test "sqlite: create aggregate function with no aggregate context" {
     var db = try getTestDb();
     defer db.deinit();
 
-    const clock = std.Io.Clock.boot;
-    const timestamp = clock.now(std.testing.io);
-    var rand = std.Random.DefaultPrng.init(@intCast(timestamp.toMilliseconds()));
+    var rand = std.Random.DefaultPrng.init(testSeed());
 
     // Create an aggregate function working with a MyContext
 
@@ -3810,9 +3807,7 @@ test "sqlite: create aggregate function with an aggregate context" {
     var db = try getTestDb();
     defer db.deinit();
 
-    const clock = std.Io.Clock.boot;
-    const timestamp = clock.now(std.testing.io);
-    var rand = std.Random.DefaultPrng.init(@intCast(timestamp.toMilliseconds()));
+    var rand = std.Random.DefaultPrng.init(testSeed());
 
     try db.createAggregateFunction(
         "mySum",
@@ -4056,7 +4051,7 @@ test "reuse same field twice in query string" {
 
 test "fuzzing" {
     const Context = struct {
-        fn testOne(_: @This(), smith: *testing.Smith) anyerror!void {
+        fn run(input: []const u8) anyerror!void {
             var db = try Db.init(.{
                 .mode = .Memory,
                 .open_flags = .{
@@ -4067,11 +4062,6 @@ test "fuzzing" {
             defer db.deinit();
 
             try db.exec("CREATE TABLE test(id integer primary key, name text, data blob)", .{}, .{});
-
-            const input = try testing.allocator.alloc(u8, 200);
-            defer testing.allocator.free(input);
-
-            smith.bytes(input);
 
             db.execDynamic(input, .{}, .{}) catch |err| switch (err) {
                 error.SQLiteError => return,
@@ -4123,5 +4113,24 @@ test "fuzzing" {
         }
     };
 
-    try testing.fuzz(Context{}, Context.testOne, .{});
+    if (comptime compat.is_zig_15) {
+        const FuzzContext = struct {
+            fn testOne(_: @This(), input: []const u8) anyerror!void {
+                return Context.run(input);
+            }
+        };
+        try testing.fuzz(FuzzContext{}, FuzzContext.testOne, .{});
+    } else {
+        const FuzzContext = struct {
+            fn testOne(_: @This(), smith: *testing.Smith) anyerror!void {
+                const input = try testing.allocator.alloc(u8, 200);
+                defer testing.allocator.free(input);
+
+                smith.bytes(input);
+
+                return Context.run(input);
+            }
+        };
+        try testing.fuzz(FuzzContext{}, FuzzContext.testOne, .{});
+    }
 }

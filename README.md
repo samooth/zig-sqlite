@@ -13,9 +13,7 @@ If you use this library, expect to have to make changes when you update the code
 
 # Zig release support
 
-`zig-sqlite` follows Zig's release structure:
-- [master](https://github.com/vrischmann/zig-sqlite) tracks Zig master
-- [zig-0.16](https://github.com/vrischmann/zig-sqlite/tree/zig-0.16) tracks Zig 0.16
+`zig-sqlite` supports Zig 0.15.0, Zig 0.16.0, Zig 0.17.0, and Zig master from the same source tree.
 
 The plan is to support releases once Zig 1.0 is released but this can still change.
 
@@ -58,7 +56,7 @@ The plan is to support releases once Zig 1.0 is released but this can still chan
 
 # Requirements
 
-[Zig master](https://ziglang.org/download/) is the only required dependency.
+[Zig](https://ziglang.org/download/) 0.15.0, 0.16.0, 0.17.0, or master is the only required dependency.
 
 For sqlite, you have options depending on your target:
 * On Windows the only supported way at the moment to build `zig-sqlite` is with the bundled sqlite source code file.
