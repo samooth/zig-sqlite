@@ -83,9 +83,17 @@ jobs:
         env:
           SQLITE_URL: https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
         run: |
-          rm -f sqlite-amalgamation-3550000.zip
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3550000.zip "$SQLITE_URL"
-          zig fetch ./sqlite-amalgamation-3550000.zip
+          for i in 1 2 3; do
+            rm -f sqlite-amalgamation-3550000.zip
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3550000.zip "$SQLITE_URL"
+            if zig fetch ./sqlite-amalgamation-3550000.zip; then
+              exit 0
+            fi
+            echo "zig fetch failed (attempt $i), retrying..." >&2
+            rm -rf .zig-cache/p/N-V-__8AAPRWtQD9EgYrDke0CIdhKw8pWf9S_s3ljxZ_gzhD* .zig-cache/tmp/*
+            sleep 5
+          done
+          exit 1
 
       - name: Install qemu
         if: ${{ matrix.os == 'ubuntu-24.04' }}
