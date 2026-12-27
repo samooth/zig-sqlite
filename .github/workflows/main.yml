@@ -83,7 +83,8 @@ jobs:
         env:
           SQLITE_URL: https://www.sqlite.org/2025/sqlite-amalgamation-3490200.zip
         run: |
-          curl -fsSL --retry 5 --retry-delay 5 -o sqlite-amalgamation-3490200.zip "$SQLITE_URL"
+          rm -f sqlite-amalgamation-3490200.zip
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3490200.zip "$SQLITE_URL"
           zig fetch ./sqlite-amalgamation-3490200.zip
 
       - name: Install qemu
