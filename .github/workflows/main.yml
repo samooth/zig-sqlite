@@ -1,13 +1,17 @@
 name: CI
 
 on:
-  create:
   push:
     branches:
       - master
       - zig-0.16
     paths:
       - '**.zig'
+      - 'build.zig'
+      - 'build.zig.zon'
+      - 'build/**'
+      - 'c/**'
+      - '.github/workflows/main.yml'
   pull_request:
   schedule:
     - cron: "0 13 * * *"
@@ -24,6 +28,7 @@ jobs:
       matrix:
         zig: ["0.15.0", "0.16.0", "0.17.0", "master"]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2.2.1
@@ -38,7 +43,15 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         zig: ["0.15.0", "0.16.0", "0.17.0", "master"]
+        exclude:
+          # macOS hosted runners are frequently unavailable; keep coverage on
+          # Linux/Windows and test the two currently active Zig lines on macOS.
+          - os: macos-latest
+            zig: "0.15.0"
+          - os: macos-latest
+            zig: "0.16.0"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -52,6 +65,26 @@ jobs:
         with:
           version: ${{ matrix.zig }}
           cache-key: ${{ matrix.zig }}
+
+      # Zig 0.16.0 expects <global cache>/tmp to exist when downloading package
+      # tarballs. Keep this for all versions: it is harmless and avoids the
+      # "failed to create temporary zip file: FileNotFound" CI flake.
+      - name: Prepare Zig cache
+        shell: bash
+        run: mkdir -p .zig-cache/tmp
+
+      # Zig 0.15.0's HTTPS client can fail on Windows runners
+      # (TlsInitializationFailed) when fetching build.zig.zon dependencies.
+      # Prefetch the SQLite amalgamation with curl and place it in Zig's
+      # package cache so the build does not need to download it.
+      - name: Prefetch SQLite amalgamation
+        if: startsWith(matrix.zig, '0.15')
+        shell: bash
+        env:
+          SQLITE_URL: https://www.sqlite.org/2025/sqlite-amalgamation-3490200.zip
+        run: |
+          curl -fsSL --retry 5 --retry-delay 5 -o sqlite-amalgamation-3490200.zip "$SQLITE_URL"
+          zig fetch ./sqlite-amalgamation-3490200.zip
 
       - name: Install qemu
         if: ${{ matrix.os == 'ubuntu-24.04' }}
