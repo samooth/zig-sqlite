@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ matrix.zig }}
           cache-key: ${{ matrix.zig }}
@@ -48,7 +48,7 @@ jobs:
       # ZIG_LOCAL_CACHE_DIR at .zig-cache, which is where the cache lives on
       # the runner rather than in ~/.cache/zig.
       - name: Setup zig
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ matrix.zig }}
           cache-key: ${{ matrix.zig }}
