@@ -81,11 +81,11 @@ jobs:
         if: startsWith(matrix.zig, '0.15')
         shell: bash
         env:
-          SQLITE_URL: https://www.sqlite.org/2025/sqlite-amalgamation-3490200.zip
+          SQLITE_URL: https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
         run: |
-          rm -f sqlite-amalgamation-3490200.zip
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3490200.zip "$SQLITE_URL"
-          zig fetch ./sqlite-amalgamation-3490200.zip
+          rm -f sqlite-amalgamation-3550000.zip
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3550000.zip "$SQLITE_URL"
+          zig fetch ./sqlite-amalgamation-3550000.zip
 
       - name: Install qemu
         if: ${{ matrix.os == 'ubuntu-24.04' }}
