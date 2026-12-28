@@ -87,8 +87,8 @@ jobs:
           rm -f sqlite-amalgamation-3550000.zip
           curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3550000.zip "$SQLITE_URL"
           rm -rf ".zig-cache/p/$SQLITE_HASH" .zig-cache/_sqlite_tmp
-          mkdir -p ".zig-cache/p/$SQLITE_HASH"
-          unzip -oq sqlite-amalgamation-3550000.zip -d .zig-cache/_sqlite_tmp
+          mkdir -p ".zig-cache/p/$SQLITE_HASH" .zig-cache/_sqlite_tmp
+          tar -xf sqlite-amalgamation-3550000.zip -C .zig-cache/_sqlite_tmp
           mv .zig-cache/_sqlite_tmp/*/* ".zig-cache/p/$SQLITE_HASH/"
           rm -rf .zig-cache/_sqlite_tmp sqlite-amalgamation-3550000.zip
 
