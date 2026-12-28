@@ -73,27 +73,24 @@ jobs:
         shell: bash
         run: mkdir -p .zig-cache/tmp
 
-      # Zig 0.15.0's HTTPS client can fail on Windows runners
+      # Zig 0.15.x's HTTPS client can fail on Windows runners
       # (TlsInitializationFailed) when fetching build.zig.zon dependencies.
-      # Prefetch the SQLite amalgamation with curl and place it in Zig's
-      # package cache so the build does not need to download it.
+      # Prefetch the SQLite amalgamation with curl and unpack it into Zig's
+      # package cache so the build does not need to download or extract it.
       - name: Prefetch SQLite amalgamation
         if: startsWith(matrix.zig, '0.15')
         shell: bash
         env:
           SQLITE_URL: https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
+          SQLITE_HASH: N-V-__8AAPRWtQD9EgYrDke0CIdhKw8pWf9S_s3ljxZ_gzhD
         run: |
-          for i in 1 2 3; do
-            rm -f sqlite-amalgamation-3550000.zip
-            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3550000.zip "$SQLITE_URL"
-            if zig fetch ./sqlite-amalgamation-3550000.zip; then
-              exit 0
-            fi
-            echo "zig fetch failed (attempt $i), retrying..." >&2
-            rm -rf .zig-cache/p/N-V-__8AAPRWtQD9EgYrDke0CIdhKw8pWf9S_s3ljxZ_gzhD* .zig-cache/tmp/*
-            sleep 5
-          done
-          exit 1
+          rm -f sqlite-amalgamation-3550000.zip
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o sqlite-amalgamation-3550000.zip "$SQLITE_URL"
+          rm -rf ".zig-cache/p/$SQLITE_HASH" .zig-cache/_sqlite_tmp
+          mkdir -p ".zig-cache/p/$SQLITE_HASH"
+          unzip -oq sqlite-amalgamation-3550000.zip -d .zig-cache/_sqlite_tmp
+          mv .zig-cache/_sqlite_tmp/*/* ".zig-cache/p/$SQLITE_HASH/"
+          rm -rf .zig-cache/_sqlite_tmp sqlite-amalgamation-3550000.zip
 
       - name: Install qemu
         if: ${{ matrix.os == 'ubuntu-24.04' }}
