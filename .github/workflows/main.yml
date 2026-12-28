@@ -41,17 +41,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-15]
         zig: ["0.15.0", "0.16.0", "0.17.0", "master"]
         exclude:
           # macOS hosted runners are frequently unavailable; keep coverage on
           # Linux/Windows and test the two currently active Zig lines on macOS.
-          - os: macos-latest
+          - os: macos-15
             zig: "0.15.0"
-          - os: macos-latest
+          - os: macos-15
             zig: "0.16.0"
+        include:
+          # Keep macos-latest as a non-blocking signal (it often has capacity delays).
+          - os: macos-latest
+            zig: "0.17.0"
+            experimental: true
+          - os: macos-latest
+            zig: "master"
+            experimental: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    continue-on-error: ${{ matrix.experimental == true }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
